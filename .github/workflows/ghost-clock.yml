@@ -1,0 +1,58 @@
+name: Ghost clock
+# GitHub drops most of this repository's scheduled runs (about 3 a day get through), so the ghost
+# keeps its own clock: one long, mostly sleeping job wakes ghost.yml once an hour (mode post),
+# then hands over to the next clock run before GitHub's 6 hour job limit.
+# A workflow_dispatch sent with GITHUB_TOKEN does start a new run (GitHub's one exception), so the
+# chain keeps itself going. The schedule below only restarts it if the chain ever breaks.
+# The concurrency group keeps one clock running and at most one waiting, so chains never double up.
+on:
+  schedule:
+    - cron: "41 */3 * * *"   # restarter only: a run that queues behind a live clock just takes over later
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  contents: read
+
+concurrency:
+  group: ghost-clock
+  cancel-in-progress: false
+
+jobs:
+  tick:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+    steps:
+      - name: Wake the ghost once an hour (about 5 hours)
+        run: |
+          set -u
+          wake() {
+            # skip if ghost.yml already started in the last 50 minutes (its own schedule, or a manual run)
+            last=$(gh api "repos/$REPO/actions/workflows/ghost.yml/runs?per_page=1" --jq '.workflow_runs[0].created_at' || echo "")
+            if [ -n "$last" ] && [ $(( $(date -u +%s) - $(date -u -d "$last" +%s) )) -lt 3000 ]; then
+              echo "$(date -u +%H:%M) skip: ghost ran at $last"
+              return
+            fi
+            if gh workflow run ghost.yml --repo "$REPO" --ref main -f mode=post; then
+              echo "$(date -u +%H:%M) woke the ghost"
+            else
+              sleep 30
+              gh workflow run ghost.yml --repo "$REPO" --ref main -f mode=post \
+                && echo "$(date -u +%H:%M) woke the ghost (second try)" \
+                || echo "::warning::could not wake the ghost at $(date -u +%H:%M)"
+            fi
+          }
+          end=$(( $(date -u +%s) + 5*3600 + 20*60 ))
+          while :; do
+            wake
+            next=$(( $(date -u +%s) + 3600 ))
+            [ "$next" -ge "$end" ] && break
+            sleep 3600
+          done
+
+      - name: Hand over to the next clock run
+        if: ${{ !cancelled() }}  # cancel a clock run in the Actions tab to stop the chain
+        run: gh workflow run ghost-clock.yml --repo "$REPO" --ref main
