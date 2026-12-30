@@ -12,3 +12,6 @@ temporal.exe
 temporal.zip
 temporal-cli/
 out/
+
+# Claude Code "don't ask again" approvals can hold secrets; never commit them
+.claude/settings.local.json
